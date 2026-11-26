@@ -1,0 +1,42 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+
+model Company {
+  id String @id @default(cuid())
+  name String
+  createdAt DateTime @default(now())
+  active Boolean @default(true)
+  users User[]
+  records Record[]
+}
+
+model User {
+  id String @id @default(cuid())
+  companyId String
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name String
+  email String @unique
+  passwordHash String
+  role String @default("WORKER")
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  @@index([companyId])
+}
+
+model Record {
+  id String @id @default(cuid())
+  companyId String
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  type String
+  data Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([companyId, type])
+}
+

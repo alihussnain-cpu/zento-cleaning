@@ -1,0 +1,61 @@
+services:
+  database:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: zento
+      POSTGRES_USER: zento
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.online}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zento -d zento"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  schema:
+    image: zento-online-api:local
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.api
+    environment:
+      DATABASE_URL: postgresql://zento:${POSTGRES_PASSWORD}@database:5432/zento
+    depends_on:
+      database:
+        condition: service_healthy
+    command: ["./node_modules/.bin/prisma", "db", "push", "--skip-generate"]
+
+  api:
+    image: zento-online-api:local
+    restart: unless-stopped
+    env_file:
+      - .env.online
+    environment:
+      DATABASE_URL: postgresql://zento:${POSTGRES_PASSWORD}@database:5432/zento
+      PORT: 3000
+      WEB_ORIGIN: https://${ZENTO_DOMAIN}
+    depends_on:
+      schema:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+    restart: unless-stopped
+    environment:
+      ZENTO_DOMAIN: ${ZENTO_DOMAIN:?Set ZENTO_DOMAIN in .env.online}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - api
+
+volumes:
+  postgres-data:
+  caddy-data:
+  caddy-config:

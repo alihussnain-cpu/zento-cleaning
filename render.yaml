@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: zento-cleaning
+    runtime: docker
+    plan: 0.5c-512mb
+    region: singapore
+    dockerfilePath: ./deploy/Dockerfile.render
+    healthCheckPath: /api/health
+    preDeployCommand: ./node_modules/.bin/prisma db push --skip-generate
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: zento-db
+          property: connectionString
+      - key: AUTH_SECRET
+        generateValue: true
+
+databases:
+  - name: zento-db
+    plan: 256mb
+    region: singapore
+    databaseName: zento
+    user: zento
+    ipAllowList: []

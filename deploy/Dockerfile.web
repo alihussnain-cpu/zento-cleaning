@@ -1,0 +1,10 @@
+FROM node:24-bookworm-slim AS build
+WORKDIR /app
+COPY apps-web/package*.json ./
+RUN npm ci --no-audit
+COPY apps-web/ ./
+RUN npm run build
+
+FROM caddy:2-alpine
+COPY deploy/Caddyfile /etc/caddy/Caddyfile
+COPY --from=build /app/dist /srv/zento

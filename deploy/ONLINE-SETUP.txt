@@ -1,0 +1,35 @@
+ZENTO ONLINE DEPLOYMENT
+
+The local Windows server continues to use its own PostgreSQL database. The online
+deployment serves the worker PWA and office dashboard from one public HTTPS
+hostname, with one shared PostgreSQL database for bookings, shifts, timesheets,
+location updates, job photos and client records.
+
+1. On a Docker-capable Linux server, point the DNS name you own (for example
+   zento.example.com) to that server and allow incoming TCP 80 and 443.
+2. Copy .env.online.example to .env.online, set ZENTO_DOMAIN to the DNS name
+   only, and generate separate secrets. Hexadecimal values avoid URL-escaping
+   issues in the database connection string. Run these commands separately:
+      openssl rand -hex 24
+      openssl rand -hex 32
+   Use the first value for POSTGRES_PASSWORD and the second for AUTH_SECRET.
+3. From the project directory run:
+      docker compose --env-file .env.online -f compose.online.yaml up --build -d
+   Check "docker compose --env-file .env.online -f compose.online.yaml ps" and
+   open https://YOUR_DOMAIN/ as the office and https://YOUR_DOMAIN/worker on phones.
+   GET https://YOUR_DOMAIN/api/health checks the HTTPS reverse proxy and app.
+4. Keep the database volume and Caddy storage persistent. Back up PostgreSQL.
+   To retain historical data, take a backup of the Windows PostgreSQL database
+   and restore it into the hosted database before inviting staff. Validate the
+   restore and then have staff use one hosted URL to avoid diverging records.
+   The packaged launch never copies or publishes your local customer data.
+
+Booking and shift updates use the server and refresh while Zento is open. Live
+Locations uses foreground worker location with browser permission. HTTPS enables
+the location permission on mobile. Native background GPS and closed-app push
+require additional implementation. For WhatsApp/email, configure the optional
+provider values and register public HTTPS webhook URLs as documented in
+README-FIRST.txt.
+
+There is no public URL until you provision the host and DNS. The package keeps
+PostgreSQL and the API behind Caddy and exposes only web ports 80 and 443.

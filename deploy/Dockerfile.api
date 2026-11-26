@@ -1,0 +1,10 @@
+FROM node:24-bookworm-slim AS build
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY apps-api/package*.json ./
+RUN npm ci --no-audit
+COPY apps-api/ ./
+RUN DATABASE_URL=postgresql://not-used:not-used@localhost:5432/not_used npx prisma generate && npm run build
+USER node
+EXPOSE 3000
+CMD ["node","dist/main.js"]

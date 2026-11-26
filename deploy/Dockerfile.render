@@ -1,0 +1,19 @@
+FROM node:24-bookworm-slim AS web
+WORKDIR /web
+COPY apps-web/package*.json ./
+RUN npm ci --no-audit
+COPY apps-web/ ./
+RUN npm run build
+
+FROM node:24-bookworm-slim AS api
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY apps-api/package*.json ./
+RUN npm ci --no-audit
+COPY apps-api/ ./
+RUN DATABASE_URL=postgresql://placeholder:placeholder@localhost:5432/placeholder npm exec -- prisma generate && npm run build
+COPY --from=web /web/dist /app/public
+ENV ZENTO_WEB_ROOT=/app/public
+USER node
+EXPOSE 10000
+CMD ["node","dist/main.js"]

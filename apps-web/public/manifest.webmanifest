@@ -1,0 +1,1 @@
+{"id":"/worker","name":"Zento Field Worker","short_name":"Zento Field","start_url":"/worker","scope":"/worker","display":"standalone","background_color":"#eff5f0","theme_color":"#10352a","icons":[{"src":"/worker-192.png","sizes":"192x192","type":"image/png"},{"src":"/worker-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}]}

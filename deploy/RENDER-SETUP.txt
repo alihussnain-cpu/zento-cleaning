@@ -1,0 +1,16 @@
+RENDER DEPLOYMENT WITHOUT A CUSTOM DOMAIN
+
+The root render.yaml defines one HTTPS web service and one persistent Postgres
+database. Render provides the HTTPS address. Both office and mobile run on the
+same address and database. The mobile endpoint appends /worker to the address.
+
+Connect a private Git repository containing the contents of zento_build to your
+Render account and review the Blueprint's paid web and database resources
+before approving them. Wait for the health check to pass. Use Render's displayed
+HTTPS URL and test a worker login and job. The ZIP contains no live environment
+configuration or customer data. For existing records, arrange and verify a
+database migration before switching the business to the hosted URL.
+
+Customer directions use the Site's map pin when available or its saved address.
+Add Clients, set Service Sites, and assign the booking to a worker. Phone GPS
+verification and nearby dispatch require HTTPS and the worker's permission.
