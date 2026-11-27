@@ -309,7 +309,13 @@ type RecordItem = {
 };
 type Session = {
   token: string;
-  user: { id: string; name: string; email: string; role: string };
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    username?: string | null;
+    role: string;
+  };
   company: { id: string; name: string };
 };
 
@@ -390,7 +396,202 @@ function PublishedSchedule({ code }: { code: string }) {
   );
 }
 
+function PasswordRecovery({
+  mode,
+  email,
+  onBack,
+}: {
+  mode: "forgot" | "reset";
+  email: string;
+  onBack: () => void;
+}) {
+  const [address, setAddress] = useState(email);
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const token = mode === "reset" ? location.hash.slice(1) : "";
+  const validLink = mode !== "reset" || /^[A-Za-z0-9_-]{43}$/.test(token);
+  return (
+    <main className="auth-page">
+      <form
+        className="auth-card"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          setError("");
+          if (mode === "reset" && password !== confirm) {
+            setError("Passwords must match.");
+            return;
+          }
+          setPending(true);
+          try {
+            const result = await fetch(
+              API +
+                "/auth/" +
+                (mode === "forgot" ? "forgot-password" : "reset-password"),
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(
+                  mode === "forgot" ? { email: address } : { token, password },
+                ),
+                signal: AbortSignal.timeout(15000),
+              },
+            );
+            const data = await result.json();
+            if (!result.ok)
+              throw Error(
+                data.message || "Could not complete password recovery.",
+              );
+            if (mode === "reset") {
+              localStorage.removeItem("zento_session");
+              history.replaceState(null, "", "/reset-password");
+              setMessage("Password updated. Sign in with your new password.");
+            } else
+              setMessage(
+                "If this email belongs to an active account, check your inbox for a reset link.",
+              );
+          } catch (err) {
+            setError((err as Error).message);
+          } finally {
+            setPending(false);
+          }
+        }}
+      >
+        <div className="brand auth-brand">✦ ZENTO</div>
+        <h1>
+          {mode === "forgot" ? "Forgot password?" : "Choose a new password"}
+        </h1>
+        {message ? (
+          <p role="status">{message}</p>
+        ) : !validLink ? (
+          <p className="error" role="alert">
+            This reset link is invalid. Request a new one.
+          </p>
+        ) : (
+          <>
+            {mode === "forgot" ? (
+              <label>
+                Email address
+                <input
+                  type="email"
+                  autoComplete="email"
+                  maxLength={254}
+                  required
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                />
+              </label>
+            ) : (
+              <>
+                <label>
+                  New password
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={10}
+                    maxLength={128}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Confirm new password
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    minLength={10}
+                    maxLength={128}
+                    required
+                    value={confirm}
+                    onChange={(e) => setConfirm(e.target.value)}
+                  />
+                </label>
+              </>
+            )}
+            {error && (
+              <p className="error" role="alert">
+                {error}
+              </p>
+            )}
+            <button className="primary full" disabled={pending}>
+              {pending
+                ? "Please wait…"
+                : mode === "forgot"
+                  ? "Send reset link"
+                  : "Reset password"}
+            </button>
+          </>
+        )}
+        <button type="button" className="text-button" onClick={onBack}>
+          Back to sign in
+        </button>
+      </form>
+    </main>
+  );
+}
+
+function UsernameSettings({
+  initial,
+  onSave,
+}: {
+  initial?: string | null;
+  onSave: (username: string) => Promise<void>;
+}) {
+  const [username, setUsername] = useState(initial || "");
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+  return (
+    <section className="panel workforce-panel">
+      <h3>Sign-in username</h3>
+      <form
+        className="workforce-form"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          setPending(true);
+          setError("");
+          setMessage("");
+          try {
+            await onSave(username);
+            setUsername(username.trim().toLowerCase());
+            setMessage("Username saved.");
+          } catch (e) {
+            setError((e as Error).message);
+          } finally {
+            setPending(false);
+          }
+        }}
+      >
+        <label>
+          Username
+          <input
+            required
+            value={username}
+            minLength={3}
+            maxLength={32}
+            autoComplete="username"
+            onChange={(e) => setUsername(e.target.value)}
+          />
+        </label>
+        <button className="secondary" disabled={pending}>
+          Save username
+        </button>
+        {message && <p role="status">{message}</p>}
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+    </section>
+  );
+}
+
 function App() {
+  const [forgot, setForgot] = useState(false);
   const [session, setSession] = useState<Session | null>(() => {
     try {
       return JSON.parse(
@@ -420,6 +621,7 @@ function App() {
       company: "",
       name: "",
       email: "",
+      username: "",
       password: "",
     }),
     [overview, setOverview] = useState<Record<string, RecordItem[]>>({});
@@ -702,7 +904,12 @@ function App() {
   }, [session?.token, platform, worker, page]);
 
   useEffect(() => {
-    if (!session || worker || platform || !["jobs", "bookings", "shifts"].includes(page))
+    if (
+      !session ||
+      worker ||
+      platform ||
+      !["jobs", "bookings", "shifts"].includes(page)
+    )
       return;
     let active = true;
     async function refresh() {
@@ -819,7 +1026,13 @@ function App() {
     setModal(false);
     setEdit(null);
     setForm({});
-    setAuthForm({ company: "", name: "", email: "", password: "" });
+    setAuthForm({
+      company: "",
+      name: "",
+      email: "",
+      username: "",
+      password: "",
+    });
     setStaff([]);
     setCompanies([]);
     setReferences({});
@@ -975,6 +1188,36 @@ function App() {
       current = false;
     };
   }, [mobileUrl, page, worker, session?.token]);
+  const usernameSettings = session ? (
+    <UsernameSettings
+      initial={session.user.username}
+      onSave={async (username) => {
+        const saved = await request("/me/username", "PATCH", { username });
+        const updated = {
+          ...session,
+          user: { ...session.user, username: saved.username },
+        };
+        localStorage.setItem("zento_session", JSON.stringify(updated));
+        setSession(updated);
+      }}
+    />
+  ) : null;
+  if (location.pathname === "/reset-password")
+    return (
+      <PasswordRecovery
+        mode="reset"
+        email=""
+        onBack={() => location.assign("/")}
+      />
+    );
+  if (forgot && !session && !platform)
+    return (
+      <PasswordRecovery
+        mode="forgot"
+        email={authForm.email.includes("@") ? authForm.email : ""}
+        onBack={() => setForgot(false)}
+      />
+    );
   if (location.pathname.startsWith("/schedule/"))
     return <PublishedSchedule code={location.pathname.split("/")[2] || ""} />;
   if (!session)
@@ -1015,16 +1258,31 @@ function App() {
             </>
           )}
           <label>
-            Email address
+            {platform || register ? "Email address" : "Username or email"}
             <input
               required
-              type="email"
+              type={platform || register ? "email" : "text"}
+              autoComplete={register ? "email" : "username"}
               value={authForm.email}
               onChange={(e) =>
                 setAuthForm({ ...authForm, email: e.target.value })
               }
             />
           </label>
+          {register && (
+            <label>
+              Username (optional)
+              <input
+                value={authForm.username}
+                minLength={3}
+                maxLength={32}
+                autoComplete="username"
+                onChange={(e) =>
+                  setAuthForm({ ...authForm, username: e.target.value })
+                }
+              />
+            </label>
+          )}
           <label>
             Password
             <input
@@ -1041,6 +1299,18 @@ function App() {
           <button className="primary full" disabled={busy}>
             {busy ? "Please wait…" : register ? "Create company" : "Sign in"}
           </button>
+          {!platform && !register && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                setError("");
+                setForgot(true);
+              }}
+            >
+              Forgot password?
+            </button>
+          )}
           <button
             type="button"
             hidden={platform || worker}
@@ -1560,13 +1830,16 @@ function App() {
               })}
             </>
           ) : fieldTab === "messages" || fieldTab === "resources" ? (
-            <WorkforcePanel
-              key={fieldTab}
-              view={fieldTab}
-              request={request}
-              worker={session.user.role === "WORKER"}
-              userId={session.user.id}
-            />
+            <>
+              {fieldTab === "resources" && usernameSettings}
+              <WorkforcePanel
+                key={fieldTab}
+                view={fieldTab}
+                request={request}
+                worker={session.user.role === "WORKER"}
+                userId={session.user.id}
+              />
+            </>
           ) : (
             <>
               <div className="field-section-title">
@@ -1992,6 +2265,7 @@ function App() {
           ) : page === "settings" ? (
             <div className="panel settings-panel">
               <h3>Company Settings</h3>
+              {usernameSettings}
               <p>
                 <Building2 size={16} /> {session.company.name}
               </p>
@@ -2660,6 +2934,7 @@ function App() {
                       label: "Temporary password (10+ chars)",
                       type: "password",
                     },
+                    { key: "username", label: "Username (optional)" },
                     { key: "role", label: "Role (WORKER / MANAGER / ADMIN)" },
                   ]
                 : fields[page] || []

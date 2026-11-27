@@ -228,3 +228,37 @@ if (process.env.ZENTO_TEST_INBOUND_OWNER && process.env.ZENTO_INBOUND_TOKEN) {
   }
   console.log('Booking intake, rate matching, replay protection and signed WhatsApp/email webhooks passed');
 }
+
+const username='zento-'+suffix.slice(0,20);
+await request('/me/username','PATCH',{username},a);
+const usernameLogin=await request('/auth/login','POST',{identifier:username.toUpperCase(),password},undefined,201);
+assert.equal(usernameLogin.user.username,username);
+await request('/me/username','PATCH',{username},b,409);
+const withUsername=await request('/staff','POST',{name:'Username worker',email:'handle-'+suffix+'@test.invalid',username:'u-'+suffix.slice(0,20),password,role:'WORKER'},a,201);
+assert.equal((await request('/auth/login','POST',{identifier:withUsername.username,password},undefined,201)).user.id,withUsername.id);
+console.log('Email compatibility, username login and duplicate username checks passed');
+
+if(process.env.ZENTO_TEST_RESET_MAIL_FILE && process.env.ZENTO_TEST_INBOUND_OWNER){
+  const {readFile,unlink}=await import('node:fs/promises');
+  const email=process.env.ZENTO_TEST_INBOUND_OWNER;
+  const existing=process.env.ZENTO_TEST_INBOUND_PASSWORD;
+  const login=await request('/auth/login','POST',{email,password:existing},undefined,201);
+  const missing=await request('/auth/forgot-password','POST',{email:'absent@test.invalid'},undefined,201);
+  const requested=await request('/auth/forgot-password','POST',{email},undefined,201);
+  assert.deepEqual(missing,requested);
+  const mail=await readFile(process.env.ZENTO_TEST_RESET_MAIL_FILE,'utf8');
+  await unlink(process.env.ZENTO_TEST_RESET_MAIL_FILE);
+  await request('/auth/forgot-password','POST',{email},undefined,201);
+  await assert.rejects(readFile(process.env.ZENTO_TEST_RESET_MAIL_FILE),{code:'ENOENT'});
+  const token=mail.match(/reset-password#([A-Za-z0-9_-]{43})/)?.[1];
+  assert.ok(token);
+  const next='reset-test-'+randomUUID();
+  const attempts=await Promise.all([1,2].map(()=>fetch(base+'/auth/reset-password',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,password:next}),
+  })));
+  assert.deepEqual(attempts.map(response=>response.status).sort(),[201,400]);
+  await request('/auth/login','POST',{email,password:existing},undefined,401);
+  await request('/me','GET',undefined,login.token,401);
+  await request('/auth/login','POST',{email,password:next},undefined,201);
+  console.log('Password recovery tests passed');
+}

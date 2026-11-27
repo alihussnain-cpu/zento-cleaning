@@ -55,6 +55,23 @@ const TYPES = [
 function fail(message: string, status = 400): never {
   throw new HttpException({ message }, status);
 }
+const normalizedUsername = (value: unknown) => {
+  if (value === undefined || value === null || value === '') return null;
+  const username = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!/^[a-z0-9][a-z0-9_.-]{2,31}$/.test(username))
+    fail(
+      'Username must have 3–32 letters, numbers, dots, underscores or hyphens',
+    );
+  return username;
+};
+function accountConflict(error: unknown): never {
+  if (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === 'P2002'
+  )
+    fail('Email or username is already in use', 409);
+  throw error;
+}
 const hash = (pass: string, salt = randomBytes(16).toString('hex')) =>
   `${salt}:${scryptSync(pass, salt, 64).toString('hex')}`;
 const check = (pass: string, stored: string) => {
@@ -69,13 +86,16 @@ const secret = () => {
     fail('AUTH_SECRET must be configured', 500);
   return process.env.AUTH_SECRET!;
 };
+const sessionLifetime = 12 * 3600 * 1000;
 const sign = (payload: object) => {
   const raw = Buffer.from(
-    JSON.stringify({ ...payload, exp: Date.now() + 12 * 3600 * 1000 }),
+    JSON.stringify({ ...payload, exp: Date.now() + sessionLifetime }),
   ).toString('base64url');
   return `${raw}.${createHmac('sha256', secret()).update(raw).digest('base64url')}`;
 };
-const readToken = (auth?: string): { uid: string; companyId: string } => {
+const readToken = (
+  auth?: string,
+): { uid: string; companyId: string; exp: number } => {
   const token = auth?.replace(/^Bearer /i, '') || '';
   const [raw, sig] = token.split('.');
   if (!raw || !sig) fail('Unauthorized', 401);
@@ -86,7 +106,8 @@ const readToken = (auth?: string): { uid: string; companyId: string } => {
     fail('Unauthorized', 401);
   try {
     const v = JSON.parse(Buffer.from(raw, 'base64url').toString());
-    if (v.exp < Date.now()) fail('Session expired', 401);
+    if (!Number.isFinite(v.exp) || v.exp < Date.now())
+      fail('Session expired', 401);
     return v;
   } catch {
     return fail('Unauthorized', 401);
@@ -120,7 +141,12 @@ export class ZentoController {
         company: { active: true },
       },
     });
-    if (!user) fail('Unauthorized', 401);
+    if (
+      !user ||
+      (user.passwordChangedAt &&
+        claims.exp - sessionLifetime < user.passwordChangedAt.getTime())
+    )
+      fail('Unauthorized', 401);
     return user!;
   }
   @Get('health') health() {
@@ -142,35 +168,185 @@ export class ZentoController {
       );
     if (await db.user.findUnique({ where: { email } }))
       fail('Email already registered', 409);
-    const company = await db.company.create({
-      data: {
-        name,
-        users: {
-          create: {
-            name: String(b.name || 'Owner').slice(0, 100),
-            email,
-            passwordHash: hash(password),
-            role: 'OWNER',
+    const username = normalizedUsername(b?.username);
+    const company = await db.company
+      .create({
+        data: {
+          name,
+          users: {
+            create: {
+              name: String(b.name || 'Owner').slice(0, 100),
+              email,
+              username,
+              passwordHash: hash(password),
+              role: 'OWNER',
+            },
           },
         },
-      },
-      include: { users: { select: { id: true, name: true, role: true } } },
-    });
+        include: { users: { select: { id: true, name: true, role: true } } },
+      })
+      .catch(accountConflict);
     const [user] = company.users;
     return {
       token: sign({ uid: user.id, companyId: company.id }),
-      user: { id: user.id, name: user.name, email, role: user.role },
+      user: { id: user.id, name: user.name, email, username, role: user.role },
       company,
     };
   }
+  @Post('auth/forgot-password')
+  async forgotPassword(@Body() body: any) {
+    const email =
+      typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254)
+      fail('Enter a valid email address');
+    const apiKey = process.env.RESEND_API_KEY;
+    const from = process.env.RESEND_FROM;
+    const configuredUrl =
+      process.env.ZENTO_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || '';
+    let link: URL;
+    try {
+      link = new URL('/reset-password', configuredUrl);
+      if (
+        !apiKey ||
+        !from ||
+        link.protocol !== 'https:' ||
+        link.username ||
+        link.password
+      )
+        throw Error();
+    } catch {
+      return fail(
+        'Password reset email is not configured. Contact your Zento administrator.',
+        503,
+      );
+    }
+    const user = await db.user.findFirst({
+      where: { email, active: true, company: { active: true } },
+      select: { id: true, companyId: true },
+    });
+    if (!user) return { ok: true };
+    const token = randomBytes(32).toString('base64url');
+    const digest = createHmac('sha256', secret())
+      .update('password-reset:' + token)
+      .digest('hex');
+    const issued = await this.transaction(user.companyId, async (tx) => {
+      const where = {
+        companyId: user.companyId,
+        type: 'password-reset',
+        data: { path: ['userId'], equals: user.id },
+      };
+      const existing = await tx.record.findFirst({ where });
+      const previous = existing?.data as { requestedAt?: number } | undefined;
+      const now = Date.now();
+      if (previous?.requestedAt && now - previous.requestedAt < 60_000)
+        return false;
+      const data = {
+        userId: user.id,
+        digest,
+        requestedAt: now,
+        expiresAt: now + 30 * 60_000,
+      };
+      if (existing)
+        await tx.record.update({ where: { id: existing.id }, data: { data } });
+      else
+        await tx.record.create({
+          data: { companyId: user.companyId, type: 'password-reset', data },
+        });
+      return true;
+    });
+    if (!issued) return { ok: true };
+    link.hash = token;
+    try {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        signal: AbortSignal.timeout(6000),
+        headers: {
+          Authorization: 'Bearer ' + apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from,
+          to: [email],
+          subject: 'Reset your Zento password',
+          text:
+            'Open this link to reset your Zento password: ' +
+            link.href +
+            '\n\nIt expires after 30 minutes and can be used once. If you did not request it, ignore this message.',
+        }),
+      });
+      if (!response.ok)
+        console.warn(
+          'Zento password reset email provider returned HTTP ' +
+            response.status,
+        );
+    } catch {
+      console.warn('Zento password reset email provider could not be reached');
+    }
+    return { ok: true };
+  }
+
+  @Post('auth/reset-password')
+  async resetPassword(@Body() body: any) {
+    const { token, password } = body || {};
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token))
+      fail('This reset link is invalid or expired', 400);
+    if (
+      typeof password !== 'string' ||
+      password.length < 10 ||
+      password.length > 128
+    )
+      fail('Use a password with 10–128 characters');
+    const digest = createHmac('sha256', secret())
+      .update('password-reset:' + token)
+      .digest('hex');
+    const where = {
+      type: 'password-reset',
+      data: { path: ['digest'], equals: digest },
+    };
+    const reset =
+      (await db.record.findFirst({
+        where,
+        select: { id: true, companyId: true },
+      })) ?? fail('This reset link is invalid or expired', 400);
+    return this.transaction(reset.companyId, async (tx) => {
+      const row = await tx.record.findFirst({
+        where: { ...where, id: reset.id, companyId: reset.companyId },
+      });
+      const data = row?.data as
+        { userId: string; expiresAt: number } | undefined;
+      if (!row || !data || data.expiresAt <= Date.now())
+        fail('This reset link is invalid or expired', 400);
+      const result = await tx.user.updateMany({
+        where: {
+          id: data.userId,
+          companyId: reset.companyId,
+          active: true,
+          company: { active: true },
+        },
+        data: { passwordHash: hash(password), passwordChangedAt: new Date() },
+      });
+      if (!result.count) fail('This reset link is invalid or expired', 400);
+      await tx.record.delete({ where: { id: row.id } });
+      return { ok: true };
+    });
+  }
+
   @Post('auth/login') async login(@Body() b: any) {
+    const identity = String(b?.identifier || b?.email || '')
+      .trim()
+      .toLowerCase();
+    const suppliedPassword = b?.password;
+    if (
+      typeof suppliedPassword !== 'string' ||
+      suppliedPassword.length > 1024 ||
+      identity.length > 254
+    )
+      fail('Invalid credentials', 401);
     const user =
       (await db.user.findUnique({
-        where: {
-          email: String(b?.email || '')
-            .trim()
-            .toLowerCase(),
-        },
+        where: identity.includes('@')
+          ? { email: identity }
+          : { username: identity },
         include: { company: true },
       })) ?? fail('Invalid credentials', 401);
     if (
@@ -189,6 +365,7 @@ export class ZentoController {
         id: user.id,
         name: user.name,
         email: user.email,
+        username: user.username,
         role: user.role,
       },
       company,
@@ -198,10 +375,30 @@ export class ZentoController {
     const u = await this.user(auth);
     const company = await db.company.findUnique({ where: { id: u.companyId } });
     return {
-      user: { id: u.id, name: u.name, email: u.email, role: u.role },
+      user: {
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        username: u.username,
+        role: u.role,
+      },
       company,
     };
   }
+  @Patch('me/username')
+  async setUsername(@Headers('authorization') auth: string, @Body() body: any) {
+    const user = await this.user(auth);
+    const username = normalizedUsername(body?.username);
+    if (!username) fail('Enter a username');
+    return db.user
+      .update({
+        where: { id: user.id },
+        data: { username },
+        select: { username: true },
+      })
+      .catch(accountConflict);
+  }
+
   @Get('staff') async staff(@Headers('authorization') auth?: string) {
     const u = await this.user(auth);
     if (u.role === 'WORKER')
@@ -247,16 +444,20 @@ export class ZentoController {
     ).includes(b.role)
       ? b.role
       : 'WORKER';
-    const staff = await db.user.create({
-      data: {
-        companyId: u.companyId,
-        email,
-        name: String(b.name || 'Worker').slice(0, 100),
-        role,
-        passwordHash: hash(password),
-      },
-    });
-    return { id: staff.id, name: staff.name, email, role };
+    const username = normalizedUsername(b?.username);
+    const staff = await db.user
+      .create({
+        data: {
+          companyId: u.companyId,
+          email,
+          username,
+          name: String(b.name || 'Worker').slice(0, 100),
+          role,
+          passwordHash: hash(password),
+        },
+      })
+      .catch(accountConflict);
+    return { id: staff.id, name: staff.name, email, username, role };
   }
   @Patch('staff/:id') async staffUpdate(
     @Headers('authorization') auth: string,

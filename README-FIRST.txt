@@ -161,3 +161,14 @@ WORKFORCE AND SCHEDULING
   count and expiring/expired document counts.
 - Documents are links to your file storage. Provider payroll/Wix sync, auto-translation,
   AI form creation, NFC and closed-app push are not included.
+
+PASSWORD RECOVERY
+Forgot password is available from the office and worker login screens. Set a
+verified Resend sending address (RESEND_FROM), its sending key (RESEND_API_KEY),
+and the public HTTPS origin (ZENTO_PUBLIC_URL) in the API runtime environment.
+Render supplies RENDER_EXTERNAL_URL automatically if ZENTO_PUBLIC_URL is unset.
+Deploy the database schema before starting this release. On Windows rerun
+SETUP-WINDOWS.bat. The included hosted setup already applies the schema.
+Use the same Username or email field for either sign-in method. Account creation
+and staff setup offer an optional username. Existing users can choose one in
+Company Settings (office) or Resources (worker) after signing in by email.

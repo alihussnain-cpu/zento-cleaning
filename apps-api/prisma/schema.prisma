@@ -22,7 +22,9 @@ model User {
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
   name String
   email String @unique
+  username String? @unique
   passwordHash String
+  passwordChangedAt DateTime?
   role String @default("WORKER")
   active Boolean @default(true)
   createdAt DateTime @default(now())
